@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>LightBeat: flashlight on the beat</title>
+<meta name="description" content="LightBeat flashes your phone's flashlight on the beat of the music. It listens through the microphone or plays your own audio files, finds the tempo and flashes only on the kicks.">
+<link rel="canonical" href="https://claeslanng.shop/lightbeat/">
+<meta property="og:title" content="LightBeat: flashlight on the beat">
+<meta property="og:description" content="Flashes your phone's flashlight on the kicks of the music, from the microphone or your own audio files.">
+<meta property="og:image" content="https://claeslanng.shop/assets/img/apps/lightbeat-share.jpg">
+<meta property="og:url" content="https://claeslanng.shop/lightbeat/">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="LightBeat">
+<meta name="theme-color" content="#0b0d10">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="icon" type="image/png" href="icon-192.png">
+<link rel="stylesheet" href="app.css">
+<script data-goatcounter="https://claeslanng.goatcounter.com/count" async src="https://gc.zgo.at/count.js"></script>
+</head>
+<body>
+<div id="flash" aria-hidden="true"></div>
+<main>
+  <header>
+    <h1>LightBeat</h1>
+    <button id="settingsBtn" class="icon" data-i18n-label="settings" aria-label="Settings">
+      <svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><path fill="currentColor" d="M19.4 13a7.8 7.8 0 0 0 0-2l2.1-1.6-2-3.5-2.5 1a7.6 7.6 0 0 0-1.7-1L15 3.3h-4L10.6 6a7.6 7.6 0 0 0-1.7 1l-2.5-1-2 3.5L6.6 11a7.8 7.8 0 0 0 0 2l-2.1 1.6 2 3.5 2.5-1a7.6 7.6 0 0 0 1.7 1l.4 2.6h4l.4-2.6a7.6 7.6 0 0 0 1.7-1l2.5 1 2-3.5zM13 15.5a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7z" transform="translate(-1 0)"/></svg>
+    </button>
+  </header>
+
+  <div class="segmented" role="tablist">
+    <button id="srcMic" class="seg on" data-i18n="mic">Microphone</button>
+    <button id="srcFile" class="seg" data-i18n="file">File</button>
+  </div>
+
+  <section id="fileSection" class="card" hidden>
+    <div class="row">
+      <label class="button" for="fileInput"><span id="fileBtnText" data-i18n="chooseFile">Choose audio file</span></label>
+      <input id="fileInput" type="file" accept="audio/*,.mp3,.m4a,.wav,.aif,.aiff" hidden>
+    </div>
+    <p id="fileName" class="fileName" hidden></p>
+    <div id="progress" class="progress" hidden><div></div><span data-i18n="analyzing">Analyzing beat grid…</span></div>
+    <div id="waveWrap" hidden>
+      <canvas id="wave" height="64" role="slider" tabindex="0" data-i18n-label="position" aria-label="Position"></canvas>
+      <div class="times"><span id="tPos">0:00</span><span id="breakKey" hidden><i></i><span data-i18n="break">Break</span></span><span id="tDur">0:00</span></div>
+      <div class="skip">
+        <button id="back15" class="icon" data-i18n-label="back15" aria-label="Skip back 15 seconds">−15 s</button>
+        <button id="fwd15" class="icon" data-i18n-label="fwd15" aria-label="Skip forward 15 seconds">+15 s</button>
+      </div>
+    </div>
+  </section>
+
+  <section class="display">
+    <div id="ring" class="ring"><div id="pulse" class="pulse"></div>
+      <div class="bpmBox"><div id="bpm" class="bpm">–</div><div class="bpmLabel">BPM</div></div>
+    </div>
+    <div id="status" class="status" data-i18n="ready">Ready</div>
+  </section>
+
+  <button id="startBtn" class="start" data-i18n="start">START</button>
+
+  <div class="controls">
+    <button id="halfBtn">½×</button>
+    <button id="doubleBtn">2×</button>
+    <button id="lockBtn" data-i18n="lock">Lock</button>
+    <button id="tapBtn" data-i18n="tap">TAP</button>
+  </div>
+
+  <p id="message" class="message" hidden></p>
+  <p id="note" class="note" data-i18n="note">Play music on a speaker near the phone. Music on this phone stops when the microphone starts; use File mode to play your own music here.</p>
+
+  <footer>
+    <p><span data-i18n="madeBy">LightBeat is made by</span> <a href="https://claeslanng.com">Claes Lanng</a>. <a href="/apps/" data-i18n="moreApps">More apps</a></p>
+  </footer>
+</main>
+
+<dialog id="settings">
+  <form method="dialog">
+    <h2 data-i18n="settings">Settings</h2>
+    <label data-i18n="profile">Profile</label>
+    <div class="segmented small" id="profile">
+      <button type="button" data-v="standard" data-i18n="pStandard">Normal</button>
+      <button type="button" data-v="club" data-i18n="pClub">Club</button>
+      <button type="button" data-v="live" data-i18n="pLive">Live</button>
+      <button type="button" data-v="outdoor" data-i18n="pOutdoor">Outdoor</button>
+    </div>
+    <p id="profileText" class="hint"></p>
+
+    <label data-i18n="flashOn">Flash on</label>
+    <div class="segmented small" id="divisor">
+      <button type="button" data-v="0" data-i18n="halfBeat">½ beat</button>
+      <button type="button" data-v="1" data-i18n="everyBeat">Every beat</button>
+      <button type="button" data-v="2" data-i18n="every2">Every 2nd</button>
+      <button type="button" data-v="4" data-i18n="every4">Every 4th</button>
+    </div>
+
+    <label><span data-i18n="sensitivity">Sensitivity</span> <output id="sensOut"></output></label>
+    <input id="sens" type="range" min="0" max="1" step="0.05">
+    <label><span data-i18n="flashLength">Flash length</span> <output id="lenOut"></output></label>
+    <input id="len" type="range" min="30" max="250" step="5">
+    <label><span data-i18n="offset">Latency offset</span> <output id="offOut"></output></label>
+    <input id="off" type="range" min="-200" max="200" step="5">
+    <p class="hint" data-i18n="offsetHint">Play a track with a clear kick and move the slider until the flash hits the kick. Negative = earlier.</p>
+
+    <label class="toggle"><input id="quant" type="checkbox"> <span data-i18n="quantize">Round BPM to whole numbers</span></label>
+    <label class="toggle"><input id="screenFlash" type="checkbox"> <span data-i18n="screenFlash">Flash the screen too</span></label>
+
+    <p class="hint" data-i18n="aboutWeb">This is the web version of LightBeat. The flashlight is tested in Safari and Chrome on iPhone; Android is untested.</p>
+    <button class="primary" value="close" data-i18n="done">Done</button>
+  </form>
+</dialog>
+
+<dialog id="warning">
+  <form method="dialog">
+    <h2 data-i18n="warnTitle">Warning: flashing lights</h2>
+    <p data-i18n="warnText">LightBeat flashes the flashlight quickly and repeatedly. Flashing lights can trigger seizures in people with photosensitive epilepsy. Don't use the app if you or anyone nearby may be sensitive to flashing lights, and don't point the light at people's eyes.</p>
+    <button class="primary" value="ok" data-i18n="understand">I understand</button>
+  </form>
+</dialog>
+
+<script type="module" src="app.js?v=3"></script>
+</body>
+</html>

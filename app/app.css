@@ -1,0 +1,61 @@
+@font-face { font-family: "Archivo"; src: url("https://claeslanng.shop/assets/fonts/Archivo_400Regular.woff2") format("woff2"); font-weight: 400; font-display: swap; }
+@font-face { font-family: "Archivo"; src: url("https://claeslanng.shop/assets/fonts/Archivo_600SemiBold.woff2") format("woff2"); font-weight: 600; font-display: swap; }
+@font-face { font-family: "Archivo"; src: url("https://claeslanng.shop/assets/fonts/Archivo_800ExtraBold.woff2") format("woff2"); font-weight: 800; font-display: swap; }
+:root { --bg:#0b0d10; --card:#15181d; --line:#252a31; --text:#e8eaed; --dim:#8b929c; --accent:#22d3ee; --warn:#fbbf24; --orange:#fb923c; }
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+html, body { background: var(--bg); color: var(--text); margin: 0; }
+body { font: 16px/1.45 "Archivo", system-ui, -apple-system, sans-serif; padding: max(12px, env(safe-area-inset-top)) 16px max(20px, env(safe-area-inset-bottom)); }
+main { max-width: 520px; margin: 0 auto; }
+header { display: flex; align-items: center; justify-content: space-between; }
+h1 { font-size: 22px; font-weight: 800; margin: 4px 0; }
+h2 { font-size: 20px; margin: 0 0 12px; }
+button, .button { font: inherit; font-weight: 600; color: var(--text); background: #222730; border: 0; border-radius: 12px; padding: 11px 14px; cursor: pointer; display: inline-block; }
+button:disabled { opacity: .35; }
+button.icon { background: transparent; padding: 8px; color: var(--dim); }
+button.on, button.primary { background: var(--accent); color: #06232a; }
+.segmented { display: flex; background: #1a1e24; border-radius: 12px; padding: 3px; gap: 3px; margin: 12px 0; }
+.segmented button { flex: 1; background: transparent; padding: 9px 6px; border-radius: 9px; }
+.segmented button.on { background: #2f3642; color: var(--text); }
+.segmented.small button { font-size: 14px; }
+.card { background: var(--card); border-radius: 14px; padding: 14px; margin: 12px 0; }
+.row { display: flex; gap: 10px; align-items: center; }
+.fileName { font-weight: 600; margin: 10px 0 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.progress { position: relative; height: 26px; background: #1d2228; border-radius: 8px; overflow: hidden; margin-top: 10px; font-size: 13px; }
+.progress > div { position: absolute; inset: 0 auto 0 0; width: 0; background: #164e5a; }
+.progress > span { position: relative; line-height: 26px; padding-left: 10px; color: var(--dim); }
+#waveWrap { margin-top: 10px; }
+#wave { width: 100%; height: 64px; display: block; touch-action: none; cursor: pointer; }
+.times { display: flex; justify-content: space-between; color: var(--dim); font-size: 12px; font-variant-numeric: tabular-nums; margin-top: 4px; }
+#breakKey { color: var(--orange); display: inline-flex; align-items: center; gap: 5px; }
+#breakKey i { width: 10px; height: 10px; background: rgba(251,146,60,.5); border-radius: 2px; display: inline-block; }
+.skip { display: flex; justify-content: center; gap: 24px; }
+.skip button { color: var(--text); font-size: 15px; }
+.display { display: flex; flex-direction: column; align-items: center; margin: 18px 0 10px; }
+.ring { width: 220px; height: 220px; border-radius: 50%; border: 6px solid #2a3039; display: grid; place-items: center; position: relative; transition: border-color .3s; }
+.ring.active { border-color: var(--accent); }
+.ring.waiting { border-color: #5b4a1a; }
+.pulse { position: absolute; inset: 22px; border-radius: 50%; background: radial-gradient(circle, rgba(34,211,238,.55), rgba(34,211,238,0) 70%); opacity: 0; transition: opacity .25s ease-out; }
+.pulse.hit { opacity: 1; transition: none; }
+.bpmBox { text-align: center; position: relative; }
+.bpm { font-size: 64px; font-weight: 800; font-variant-numeric: tabular-nums; line-height: 1; }
+.bpmLabel { color: var(--dim); font-size: 14px; letter-spacing: .05em; }
+.status { margin-top: 12px; color: var(--dim); min-height: 1.4em; text-align: center; }
+.start { display: block; width: 100%; font-size: 22px; font-weight: 800; padding: 20px; border-radius: 18px; background: var(--accent); color: #06232a; margin: 8px 0 12px; }
+.start.stop { background: #f43f5e; color: white; }
+.controls { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+.controls button.on { background: var(--warn); color: #2a1d00; }
+.message { background: #3b2f0b; color: var(--warn); border-radius: 12px; padding: 10px 12px; font-size: 14px; }
+.note, .hint { color: var(--dim); font-size: 13px; }
+footer { margin-top: 24px; color: var(--dim); font-size: 13px; text-align: center; }
+footer a { color: var(--text); }
+dialog { background: var(--card); color: var(--text); border: 0; border-radius: 18px; padding: 20px; width: min(92vw, 480px); max-height: 88vh; }
+dialog::backdrop { background: rgba(0,0,0,.7); }
+dialog label { display: flex; justify-content: space-between; margin: 14px 0 4px; font-size: 14px; color: var(--dim); }
+dialog label.toggle { justify-content: flex-start; gap: 10px; color: var(--text); align-items: center; }
+dialog output { color: var(--text); font-variant-numeric: tabular-nums; }
+dialog input[type=range] { width: 100%; accent-color: var(--accent); }
+dialog input[type=checkbox] { width: 20px; height: 20px; accent-color: var(--accent); }
+dialog .primary { width: 100%; margin-top: 14px; }
+#flash { position: fixed; inset: 0; background: white; opacity: 0; pointer-events: none; z-index: 10; }
+#flash.on { opacity: .9; }
+@media (prefers-reduced-motion: reduce) { .pulse, .ring { transition: none; } }
