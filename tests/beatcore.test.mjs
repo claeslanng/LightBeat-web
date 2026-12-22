@@ -1,5 +1,5 @@
 // Tests for lightbeat/beatcore.js with synthetic audio. Run: node tests/beatcore.test.mjs
-import { BeatDetector, OfflineBeatAnalyzer, FlashPlanner, BeatGrid } from '../app/beatcore.js';
+import { LevelBuilder, findStructure, BeatDetector, OfflineBeatAnalyzer, FlashPlanner, BeatGrid } from '../app/beatcore.js';
 
 const SR = 48000;
 let failures = 0;
@@ -114,6 +114,55 @@ for (const bpm of [90, 120, 128, 174]) {
   let fired = 0; const per = 60 / 500;
   for (let i = 0; i < 100; i++) { const pl = p.plan(i * per, per, i, s); if (pl.fire) { fired++; if (pl.offTime - pl.onTime < 0.03 - 1e-9) failures++; } }
   check(fired === 100, `planner at 500 BPM: ${fired}/100 flashes`);
+}
+
+// ---- Harder music: patterns that used to fool the detector ----
+function pattern({ bpm, seconds, kicks, snares = [], bass = [], hats = [], quiet = () => false }) {
+  const n = Math.floor(seconds * SR), x = new Float32Array(n), P = 60 / bpm;
+  const burst = (t, g, dec) => { for (let j = 0, s = Math.round(t * SR); j < 0.15 * SR && s + j < n; j++) x[s + j] += g * rnd() * Math.exp(-j / SR * dec); };
+  for (let bar = 0; bar * 4 * P < seconds; bar++) {
+    const at = b => (bar * 4 + b) * P;
+    if (!quiet(bar)) for (const b of kicks) { let ph = 0; for (let j = 0, s = Math.round(at(b) * SR); j < 0.2 * SR && s + j < n; j++) { const u = j / SR; ph += 2 * Math.PI * (50 + 110 * Math.exp(-u * 40)) / SR; x[s + j] += 0.8 * Math.sin(ph) * Math.exp(-u * 18); } }
+    for (const b of snares) burst(at(b), 0.45, 22);
+    for (const b of hats) burst(at(b), 0.12, 60);
+    for (const b of bass) for (let j = 0, s = Math.round(at(b) * SR), m = Math.round(P * 0.4 * SR); j < m && s + j < n; j++) { const e = Math.min(1, j / 200, (m - j) / 400); for (let h = 1; h < 8; h++) x[s + j] += 0.2 * e * Math.sin(2 * Math.PI * 55 * h * j / SR) / h; }
+  }
+  for (let i = 0; i < n; i++) x[i] += 0.002 * rnd();
+  return { x, P };
+}
+const eighths = [0, 0.5, 1, 1.5, 2, 2.5, 3, 3.5], off = [0.5, 1.5, 2.5, 3.5], four = [0, 1, 2, 3];
+const gap = (t, P) => { const e = ((t / P) % 1 + 1) % 1; return Math.min(e, 1 - e) * P * 1000; };
+for (const [name, o] of [
+  ['drum & bass 174 (was 116)', { bpm: 174, kicks: [0, 2.5], snares: [1, 3], hats: eighths }],
+  ['hip hop 88 with off-beat kicks', { bpm: 88, kicks: [0, 1.5, 2.5], snares: [1, 3], hats: eighths }],
+]) {
+  const { x, P } = pattern({ ...o, seconds: 40 }), d = new BeatDetector(SR); d.quantizeToWholeBPM = true;
+  let on = 0, all = 0, worst = 0;
+  run(d, x, st => { if (st.streamTime > 15 && st.streamTime < 38) { all++; if (st.isActive) { on++; worst = Math.max(worst, gap(st.nextBeatTime, P)); } } });
+  const a = new OfflineBeatAnalyzer(SR); a.process(x); const g = a.finish();
+  const fileErr = Math.max(...g.beats.map(b => gap(b, P)));
+  check(Math.abs(d.state.bpm - o.bpm) < 0.5 && on / all > 0.95 && worst < 15, `${name}: live ${d.state.bpm.toFixed(1)}, active ${(100 * on / all).toFixed(0)} %, max error ${worst.toFixed(1)} ms`);
+  check(Math.abs(g.bpm - o.bpm) < 0.1 && fileErr < 15, `${name}: file ${g.bpm.toFixed(2)}, max error ${fileErr.toFixed(1)} ms`);
+}
+for (const [name, extra] of [['off-beat bass', { bass: off }], ['claps', { snares: [1, 3] }]]) {
+  const bpm = 126, { x, P } = pattern({ bpm, seconds: 60, kicks: four, hats: off, quiet: b => b >= 16 && b < 23, ...extra });
+  const t0 = 64 * P, t1 = 92 * P, d = new BeatDetector(SR); d.quantizeToWholeBPM = true;
+  let lit = 0, all = 0, before = null, after = null;
+  run(d, x, st => {
+    const t = st.streamTime;
+    if (t > t0 + 1.5 * P && t < t1) { all++; if (st.isActive) lit++; }
+    if (t < t0 && st.isActive) before = st.beatIndex - Math.round(st.nextBeatTime / P);
+    if (t > t1 + 3 && st.isActive) after = st.beatIndex - Math.round(st.nextBeatTime / P);
+  });
+  check(lit === 0, `break with ${name}, no kick: lit ${lit}/${all}`);
+  check(before === after, `beat count is the same before and after the break (${before}, ${after})`);
+}
+{
+  const { x, P } = pattern({ bpm: 126, seconds: 64 * 4 * 60 / 126, kicks: four, hats: off, bass: off, quiet: b => b >= 24 && b < 40 });
+  for (let i = Math.floor(96 * P * SR); i < 160 * P * SR; i++) x[i] *= 0.3;
+  const a = new OfflineBeatAnalyzer(SR), l = new LevelBuilder(SR, x.length); a.process(x); l.process(x, 0, x.length);
+  const g = a.finish(), s = findStructure(g, l.finish()), drop = s.sections.find(q => q.type === 'drop');
+  check(s.downbeat === 0 && drop && Math.abs(drop.start - 160 * P) < 0.03, `structure: beat 1 at ${s.downbeat}, drop at ${drop?.start.toFixed(2)} s (expected ${(160 * P).toFixed(2)})`);
 }
 
 console.log(failures ? `${failures} FAILED` : 'all passed');

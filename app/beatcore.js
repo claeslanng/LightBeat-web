@@ -61,6 +61,11 @@ export class OnsetDetector {
     this.prev = new Float32Array(bins);
     this.weights = new Float32Array(bins);
     this.magNorm = 4 / n;
+    // Plain (not log-compressed) rises: the kick's band and the snare's band.
+    const binHz = sampleRate / n;
+    this.lowBins = [Math.max(1, Math.round(35 / binHz)), Math.max(2, Math.round(130 / binHz))];
+    this.midBins = [Math.ceil(300 / binHz), Math.floor(3000 / binHz)];
+    this.prevMag = new Float32Array(bins);
     this.reset();
     this.setBandWeights(false);
   }
@@ -83,10 +88,11 @@ export class OnsetDetector {
     }
   }
   reset() {
-    this.ring.fill(0); this.prev.fill(0);
+    this.ring.fill(0); this.prev.fill(0); this.prevMag.fill(0); this.low = 0; this.mid = 0;
     this.ringPos = 0; this.untilHop = this.hopSize; this.frameCount = 0;
   }
-  /** Processes samples[from, from+count); calls emit(frameIndex, novelty) per hop. */
+  /** Processes samples[from, from+count); calls emit(frameIndex, novelty) per hop.
+   *  `this.low` and `this.mid` then hold the frame's kick-band and snare-band rise. */
   process(samples, from, count, emit) {
     let i = from; const end = from + count, n = this.fftSize;
     while (i < end) {
@@ -112,6 +118,11 @@ export class OnsetDetector {
       if (d > 0) flux += d * this.weights[k];
       this.prev[k] = l;
     }
+    let low = 0, mid = 0;
+    for (let k = this.lowBins[0]; k <= this.lowBins[1]; k++) low += Math.max(0, this.mags[k] - this.prevMag[k]);
+    for (let k = this.midBins[0]; k <= this.midBins[1]; k++) mid += Math.max(0, this.mags[k] - this.prevMag[k]);
+    this.prevMag.set(this.mags);
+    this.low = low * this.magNorm; this.mid = mid * this.magNorm;
     return flux / this.weightSum;
   }
 }
@@ -125,7 +136,7 @@ export class TempoEstimator {
     this.minLag = Math.max(2, Math.floor(60 * frameRate / maxBPM));
     this.maxLag = Math.ceil(60 * frameRate / minBPM);
     const H = TempoEstimator.harmonics;
-    this.acLength = H * this.maxLag + H + 2;
+    this.acLength = 2 * H * this.maxLag + H + 2;
     this.x = new Float32Array(maxFrames);
     this.ac = new Float32Array(this.acLength);
     this.prior = new Float32Array(this.maxLag + 2);
@@ -154,13 +165,14 @@ export class TempoEstimator {
     if (!(ac0 > 1e-12)) return null;
     let bestL = -1, bestScore = -Infinity;
     for (let l = this.minLag; l <= this.maxLag; l++) {
-      let s = 0;
-      for (let k = 1; k <= TempoEstimator.harmonics; k++) {
-        const c = k * l, r = (k + 1) >> 1;
-        let m = -Infinity;
-        for (let j = c - r; j <= c + r; j++) if (j < this.acLength && ac[j] > m) m = ac[j];
-        s += Math.max(m, 0) / k;
-      }
+      const at = (c, r) => { let m = 0; for (let j = c - r; j <= c + r; j++) if (j < this.acLength && ac[j] > m) m = ac[j]; return m; };
+      // Music repeats after 1, 2 and 4 beats, not after 3. And a true beat also
+      // splits in two: at 2/3 of the real tempo (178 heard as 119) nothing
+      // repeats on the half beat.
+      const one = at(l, 1);
+      let s = one + 0.7 * at(2 * l, 1) + 0.5 * at(4 * l, 2);
+      const half = at(Math.round(l / 2), 1);
+      s *= 0.5 + 0.5 * (one > 0 ? Math.min(1, half / (0.5 * one)) : 0);
       s *= 0.5 + 0.5 * this.prior[l];
       if (s > bestScore) { bestScore = s; bestL = l; }
     }
@@ -170,21 +182,19 @@ export class TempoEstimator {
       const atHalf = this.peak(halfL, 1, lags), atFull = this.peak(bestL, 1, lags);
       if (atFull > 0 && atHalf >= 0.65 * atFull) bestL = halfL;
     }
-    let num = 0, den = 0;
-    for (let k = 1; k <= TempoEstimator.harmonics; k++) {
-      const c = k * bestL, lo = Math.max(1, c - k), hi = Math.min(lags - 2, c + k);
-      if (lo >= hi) continue;
+    // Read the exact period further and further out: 1, 2, 4 and 8 beats.
+    let period = bestL;
+    for (let k = 1; k <= 8; k *= 2) {
+      const c = Math.round(k * period), r = k === 1 ? 2 : Math.max(2, Math.round(0.02 * c));
+      const lo = Math.max(1, c - r), hi = c + r;
+      if (hi >= lags - 1 || hi > 0.6 * n) break;
       let m = lo;
       for (let j = lo; j <= hi; j++) if (ac[j] > ac[m]) m = j;
-      if (m <= lo || m >= hi || ac[m] <= 0) continue;
-      const a = ac[m - 1], b = ac[m], cc = ac[m + 1], d = a - 2 * b + cc;
-      const off = d < 0 ? 0.5 * (a - cc) / d : 0;
-      const p = m + Math.max(-0.5, Math.min(0.5, off));
-      const w = ac[m] / ac0;
-      num += w * k * p; den += w * k * k;
+      if (m <= lo || m >= hi || ac[m] < 0.4 * ac[bestL]) continue;
+      const a = ac[m - 1], cc = ac[m + 1], d = a - 2 * ac[m] + cc;
+      period = (m + (d < 0 ? Math.max(-0.5, Math.min(0.5, 0.5 * (a - cc) / d)) : 0)) / k;
     }
-    const period = den > 0 ? num / den : bestL;
-    const conf = Math.max(0, Math.min(1, this.peak(bestL, 1, lags) / ac0));
+    const conf = Math.max(0, Math.min(1, Math.max(this.peak(bestL, 1, lags), this.peak(2 * bestL, 1, lags), this.peak(4 * bestL, 2, lags)) / ac0));
     return { periodFrames: period, bpm: 60 * this.frameRate / period, confidence: conf };
   }
   peak(c, radius, limit) {
@@ -208,6 +218,7 @@ export class BeatDetector {
   static maxManualBPM = 500;
   static breakFloor = 3.0;
   static kickFraction = 0.3;
+  static patternGap = 5;
 
   constructor(sampleRate, minBPM = 60, maxBPM = 200) {
     this.sampleRate = sampleRate;
@@ -218,6 +229,8 @@ export class BeatDetector {
     this.histCapacity = Math.floor(10 * this.frameRate);
     this.hist = new Float32Array(this.histCapacity);
     this.lin = new Float32Array(this.histCapacity);
+    this.lowHist = new Float32Array(this.histCapacity);
+    this.midHist = new Float32Array(this.histCapacity);
     this.tempo = new TempoEstimator(this.frameRate, minBPM, maxBPM, this.histCapacity);
     this.meanRing = new Float32Array(Math.max(4, Math.floor(0.25 * this.frameRate)));
     this.levelWindow = Math.floor(0.5 * sampleRate);
@@ -243,7 +256,8 @@ export class BeatDetector {
 
   reset() {
     this.onset.reset();
-    this.hist.fill(0); this.meanRing.fill(0);
+    this.hist.fill(0); this.meanRing.fill(0); this.lowHist.fill(0); this.midHist.fill(0);
+    this.lowMean = 0; this.midMean = 0; this.halfVotes = 0; this.farCount = 0; this.steady = 0; this.misses = 0; this.kickRate = 1; this.beatIndex = 0;
     this.histCount = 0; this.lastFrame = -1; this.meanPos = 0; this.meanSum = 0;
     this.sumSquares = 0; this.levelSamples = 0;
     this.period = null; this.pendingPeriod = null; this.pendingCount = 0; this.quantizedBPM = null;
@@ -254,7 +268,8 @@ export class BeatDetector {
     this.typicalBeatPeak = 0; this.lastBeatPeak = 0; this.lastCheckedBeat = -Infinity; this.kickPresent = false;
     this.samplesProcessed = 0;
     this.state = { bpm: 0, periodSeconds: 0, nextBeatTime: 0, confidence: 0, isActive: false,
-      isLocked: false, isQuantized: false, kickPresent: false, levelDB: -120, streamTime: 0 };
+      isLocked: false, isQuantized: false, kickPresent: false, levelDB: -120, streamTime: 0, beatIndex: 0 };
+    this.anchor = null;
   }
 
   get breakThreshold() { return Math.max(BeatDetector.breakFloor, 0.25 * this.typicalStrength); }
@@ -269,6 +284,7 @@ export class BeatDetector {
     if (bpm < 30 || bpm > BeatDetector.maxManualBPM) return;
     this.period = p; this.pllPeriod *= f;
     this.octaveOverride = true; this.octaveDisagree = 0; this.pendingCount = 0;
+    this.anchor = null;
     this.updateState();
   }
   /** Tap tempo: `beatTime` in stream seconds sets the phase. Locks the tempo. */
@@ -280,7 +296,7 @@ export class BeatDetector {
     this.locked = true; this.octaveOverride = true; this.pendingCount = 0;
     if (this.tempoConfidence < 0.5) this.tempoConfidence = 0.5;
     // A tapped beat counts as present until the next beat is checked.
-    this.kickPresent = true; this.typicalBeatPeak = 0;
+    this.kickPresent = true; this.typicalBeatPeak = 0; this.misses = 0;
     this.updateState();
   }
 
@@ -306,10 +322,15 @@ export class BeatDetector {
     if (++this.meanPos === this.meanRing.length) this.meanPos = 0;
     const o = Math.max(0, raw - this.meanSum / this.meanRing.length);
     this.hist[n % this.histCapacity] = o;
+    this.lowHist[n % this.histCapacity] = this.onset.low;
+    this.midHist[n % this.histCapacity] = this.onset.mid;
+    const slow = 1 / (4 * this.frameRate);
+    this.lowMean += Math.max(slow, 1 / (n + 1)) * (this.onset.low - this.lowMean);
+    this.midMean += Math.max(slow, 1 / (n + 1)) * (this.onset.mid - this.midMean);
     this.lastFrame = n;
     if (this.histCount < this.histCapacity) this.histCount++;
     if (++this.framesSinceTempo >= this.tempoInterval && this.histCount >= this.minFramesForTempo) {
-      this.framesSinceTempo = 0; this.updateTempo();
+      this.framesSinceTempo = 0; this.updateTempo(); this.checkHalfBeat();
     }
     if (++this.framesSincePhase >= this.phaseInterval && this.period != null) {
       this.framesSincePhase = 0; this.updatePhase();
@@ -320,22 +341,65 @@ export class BeatDetector {
   checkKick() {
     const P = this.pllPeriod;
     if (!this.hasPhase || P < 2) return;
-    const win = Math.max(2, Math.round(0.05 * this.frameRate));
+    const win = Math.max(2, Math.round(0.035 * this.frameRate));
     const now = this.lastFrame;
     const center = this.beatRef + Math.floor((now - win - this.beatRef) / P) * P;
     if (!(center > this.lastCheckedBeat + 0.5 * P)) return;
     this.lastCheckedBeat = center;
     const c = Math.round(center), oldest = this.lastFrame - this.histCount + 1;
     let peak = 0;
-    for (let f = c - win; f <= c + win; f++) if (f >= oldest && f <= this.lastFrame) peak = Math.max(peak, this.hist[f % this.histCapacity]);
+    for (let f = c - win; f <= c + win; f++) if (f >= oldest && f <= this.lastFrame) peak = Math.max(peak, this.lowHist[f % this.histCapacity]);
     this.lastBeatPeak = peak;
-    const hit = this.typicalBeatPeak === 0 || peak >= BeatDetector.kickFraction * this.typicalBeatPeak;
-    if (hit && !this.inBreak) {
-      this.typicalBeatPeak = this.typicalBeatPeak === 0 ? peak : this.typicalBeatPeak + 0.1 * (peak - this.typicalBeatPeak);
-    } else if (!hit) {
-      this.typicalBeatPeak *= 0.98;
+    const typ = this.typicalBeatPeak;
+    const hit = typ === 0 || peak >= BeatDetector.kickFraction * typ;
+    if (hit) {
+      this.typicalBeatPeak = typ === 0 ? peak : typ + (peak > typ ? 0.3 : 0.1) * (peak - typ);
+      // Learn the pattern: short gaps belong to it, long ones were a break.
+      if (this.misses <= BeatDetector.patternGap) for (let i = 0; i < this.misses; i++) this.kickRate *= 0.88;
+      this.kickRate += 0.12 * (1 - this.kickRate);
+      this.misses = 0;
+    } else {
+      this.typicalBeatPeak *= 0.995;
+      this.misses++;
     }
-    this.kickPresent = hit;
+    // A kick on every beat (house, techno): one missing kick stops the light.
+    // Broken beats (DnB, hip hop) leave beats empty, so wait longer there.
+    this.kickPresent = this.misses <= (this.kickRate > 0.8 ? 0 : BeatDetector.patternGap);
+  }
+
+  /** Off-beat kicks can pull the phase half a beat off. Kick and snare together
+   *  land on the beat, so compare both positions and move after steady evidence. */
+  checkHalfBeat() {
+    const P = this.pllPeriod;
+    if (!this.hasPhase || this.locked || this.inBreak || (this.kickRate > 0.8 && this.misses > 0) || P < 8 || this.histCount < 6 * P) return;
+    const on = this.accent(this.beatRef, P), off = this.accent(this.beatRef + P / 2, P);
+    this.halfVotes = off > 1.1 * on ? this.halfVotes + 1 : Math.max(0, this.halfVotes - 1);
+    if (this.halfVotes < 8) return;
+    this.halfVotes = 0; this.beatRef += P / 2; this.lastCheckedBeat = -Infinity;
+    this.typicalBeatPeak = 0; this.misses = 0;
+  }
+  /** With a kick on every beat, only a real kick elsewhere may move the beat (not
+   *  an off-beat bass line in a break). */
+  kickAtPhase(phase, P) {
+    if (!(this.kickRate > 0.8) || this.misses === 0 || !(this.typicalBeatPeak > 0)) return true;
+    let hits = 0;
+    for (let k = 0; k < 4; k++) {
+      const c = Math.round(this.lastFrame - 1 - phase - k * P);
+      let m = 0;
+      for (let f = c - 3; f <= c + 3; f++) if (f <= this.lastFrame && f > this.lastFrame - this.histCount) m = Math.max(m, this.lowHist[f % this.histCapacity]);
+      if (m >= 0.6 * this.typicalBeatPeak) hits++;
+    }
+    return hits >= 3;
+  }
+  accent(ref, P) {
+    const oldest = this.lastFrame - this.histCount + 1, cap = this.histCapacity;
+    let sum = 0, n = 0;
+    for (let c = ref + Math.floor((this.lastFrame - 3 - ref) / P) * P; c - 3 >= oldest; c -= P) {
+      let l = 0, m = 0; const r = Math.round(c);
+      for (let f = r - 3; f <= r + 3; f++) { l = Math.max(l, this.lowHist[f % cap]); m = Math.max(m, this.midHist[f % cap]); }
+      sum += hitStrength(l / (this.lowMean + 1e-9), m / (this.midMean + 1e-9)); n++;
+    }
+    return n ? sum / n : 0;
   }
 
   updateTempo() {
@@ -349,6 +413,7 @@ export class BeatDetector {
     if (trustworthy) this.tempoConfidence = 0.7 * this.tempoConfidence + 0.3 * est.confidence;
     if (!(est.confidence >= 0.05) || this.locked || !(trustworthy || this.period == null)) return;
     const cur = this.period;
+    this.steady = cur != null && Math.abs(raw / cur - 1) < 0.02 ? Math.min(8, this.steady + 1) : Math.max(0, this.steady - 2);
     if (cur == null) { this.period = raw; this.pllPeriod = raw; this.hasPhase = false; return; }
     const rel = (a, b) => Math.abs(a / b - 1);
     let mapped = raw;
@@ -408,13 +473,31 @@ export class BeatDetector {
   updatePhase() {
     const P = this.pllPeriod, r = this.scorePhases(P);
     if (!r) return;
-    const { best, bestScore, nPhases, peakiness } = r;
+    const { bestScore, nPhases, peakiness } = r;
+    let best = r.best;
     const now = this.lastFrame;
     this.rhythmStrength += 0.05 * (peakiness - this.rhythmStrength);
     if (!this.inBreak) this.typicalStrength += 0.002 * (this.rhythmStrength - this.typicalStrength);
     if (!(bestScore > 0)) return;
     if (this.hasPhase && this.inBreak) return;
     const ps = this.phaseScores;
+    if (this.hasPhase) {
+      // Follow the peak nearest the predicted beat, so an off-beat kick can't
+      // drag the beat along. Jump only if another place is clearly stronger for 2 s.
+      const phi = (((now - 1 - this.beatRef) % P) + P) % P, reach = Math.floor(P / 5);
+      let near = -1, nearScore = -1;
+      for (let d = -reach; d <= reach; d++) {
+        const i = ((Math.round(phi) + d) % nPhases + nPhases) % nPhases;
+        if (ps[i] > nearScore) { nearScore = ps[i]; near = i; }
+      }
+      this.farCount = bestScore > 1.8 * nearScore && this.kickAtPhase(best, P) ? this.farCount + 1 : Math.max(0, this.farCount - 2);
+      if (this.farCount * this.phaseInterval < 2 * this.frameRate) {
+        // A kick on every beat and now it's gone: hold the beat through the break.
+        if (this.kickRate > 0.8 && this.misses > 0) return;
+        best = near;
+      }
+      else { this.farCount = 0; this.hasPhase = false; this.lastCheckedBeat = -Infinity; }
+    }
     const l = ps[(best - 1 + nPhases) % nPhases], c = ps[best], rr = ps[(best + 1) % nPhases];
     const d = l - 2 * c + rr;
     const off = d < 0 ? 0.5 * (l - rr) / d : 0;
@@ -450,7 +533,8 @@ export class BeatDetector {
     st.streamTime = now;
     st.isLocked = this.locked;
     st.isQuantized = this.quantizeToWholeBPM && this.quantizedBPM != null && !this.locked;
-    st.confidence = this.tempoConfidence;
+    // Dense, loud mixes repeat less clearly; the same tempo again and again counts too.
+    st.confidence = Math.min(1, this.tempoConfidence * (1 + this.steady / 6));
     if (this.period == null || !(this.pllPeriod > 0)) { st.bpm = 0; st.isActive = false; return; }
     st.bpm = 60 * this.frameRate / this.pllPeriod;
     st.periodSeconds = this.pllPeriod * this.hop / this.sampleRate;
@@ -458,8 +542,14 @@ export class BeatDetector {
       const refTime = ((this.beatRef + 1) * this.hop - this.lag) / this.sampleRate;
       const k = Math.floor((now - refTime) / st.periodSeconds) + 1;
       st.nextBeatTime = refTime + k * st.periodSeconds;
+      // Number the beats, also the silent ones.
+      if (this.anchor == null) this.anchor = { t: st.nextBeatTime, i: 0 };
+      const step = Math.round((st.nextBeatTime - this.anchor.t) / st.periodSeconds);
+      if (step !== 0) this.anchor = { t: st.nextBeatTime, i: this.anchor.i + step };
+      else this.anchor.t = st.nextBeatTime;
+      st.beatIndex = this.anchor.i;
     }
-    const gate = this.hasPhase && BeatDetector.isActive(this.tempoConfidence, st.levelDB, this.sensitivity);
+    const gate = this.hasPhase && BeatDetector.isActive(st.confidence, st.levelDB, this.sensitivity);
     st.kickPresent = this.kickPresent;
     st.isActive = gate && this.kickPresent;
   }
@@ -534,11 +624,11 @@ export class OfflineBeatAnalyzer {
   constructor(sampleRate) {
     this.sampleRate = sampleRate;
     this.onset = new OnsetDetector(sampleRate);
-    this.raw = [];
+    this.raw = []; this.low = []; this.mid = [];
   }
   get frameRate() { return this.onset.frameRate; }
   process(samples, from = 0, count = samples.length - from) {
-    this.onset.process(samples, from, count, (_, v) => this.raw.push(v));
+    this.onset.process(samples, from, count, (_, v) => { this.raw.push(v); this.low.push(this.onset.low); this.mid.push(this.onset.mid); });
   }
   finish(minBPM = 60, maxBPM = 200, tightness = 100) {
     const raw = this.raw, n = raw.length, fr = this.onset.frameRate;
@@ -613,27 +703,103 @@ export class OfflineBeatAnalyzer {
     let firstIdx = 0, lastIdx = frames.length - 1;
     while (firstIdx < lastIdx && energies[firstIdx] < 0.15 * medianEnergy) firstIdx++;
     while (lastIdx > firstIdx && energies[lastIdx] < 0.15 * medianEnergy) lastIdx--;
-    const kept = frames.slice(firstIdx, lastIdx + 1);
+    let kept = frames.slice(firstIdx, lastIdx + 1);
+    const around = (a, f) => { let m = 0; const c = Math.round(f); for (let i = Math.max(0, c - 3); i <= Math.min(n - 1, c + 3); i++) m = Math.max(m, a[i]); return m; };
+    const strongest = a => { const v = kept.map(f => around(a, f)).concat(kept.map(f => around(a, f + period / 2))).sort((x, y) => x - y); return v[Math.floor(v.length * 0.9)] || 1e-9; };
+    // 1 = as strong as the track's clear kicks (or snares); a hi-hat counts less.
+    const kickTop = strongest(this.low), snareTop = strongest(this.mid);
+    const accent = f => hitStrength(8 * around(this.low, f) / kickTop, 8 * around(this.mid, f) / snareTop) / 8;
+    // Judge only where the kick plays: in a break just the hi-hats are left.
+    const kickNear = f => { for (let k = -4; k <= 4; k++) if (Math.max(around(this.low, f + k * period), around(this.low, f + (k + 0.5) * period)) > 0.4 * kickTop) return true; return false; };
+    const strength = list => mean(list.filter(kickNear).map(accent));
+    // Music made to a click has one tempo all the way: then a straight grid is
+    // more exact than following every hit, and it holds through the breaks.
+    const straight = straightGrid(o, period, kept);
+    if (straight) { kept = straight.frames; period = straight.period; }
+    // Kick and snare land on the beat; off-beat kicks must not win.
+    const halfway = kept.slice(1).map((f, i) => 0.5 * (f + kept[i]));
+    if (halfway.length && strength(halfway) > 1.1 * strength(kept)) kept = halfway;
+    // Drum & bass found at half tempo: kick and snare then take turns on and
+    // between the beats, about equally strong, and most 10-second windows say so.
+    const mids = kept.slice(1).map((f, i) => 0.5 * (f + kept[i]));
+    let fast = 0, slow = 0;
+    for (const [p, c] of estimates) { if (Math.abs(2 * p / period - 1) < 0.04) fast += c; else if (Math.abs(p / period - 1) < 0.04) slow += c; }
+    const on = strength(kept), between = strength(mids);
+    if (straight && 120 * fr / period >= 155 && 120 * fr / period <= maxBPM && between > 0.75 * on && fast > slow) {
+      kept = kept.flatMap((f, i) => i < mids.length ? [f, mids[i]] : [f]);
+      period /= 2;
+    }
 
     const hop = this.onset.hopSize, lagS = this.onset.onsetLagSamples;
     const beats = kept.map(f => {
       let pos = f;
-      if (f > 0 && f < n - 1) {
+      if (!straight && Number.isInteger(f) && f > 0 && f < n - 1) {
         const a = o[f - 1], b = o[f], c = o[f + 1];
         if (b >= a && b >= c) { const d = a - 2 * b + c; if (d < 0) pos += Math.max(-0.5, Math.min(0.5, 0.5 * (a - c) / d)); }
       }
       return ((pos + 1) * hop - lagS) / this.sampleRate;
     });
-    const kw = Math.max(2, Math.round(0.05 * fr));
+    const kw = Math.max(2, Math.round(0.035 * fr));
     const peaks = kept.map(f => {
-      let p = 0;
-      for (let i = Math.max(0, f - kw); i <= Math.min(n - 1, f + kw); i++) p = Math.max(p, o[i]);
+      let p = 0; const c = Math.round(f);
+      for (let i = Math.max(0, c - kw); i <= Math.min(n - 1, c + kw); i++) p = Math.max(p, this.low[i]);
       return p;
     });
-    const medianPeak = [...peaks].sort((a, b) => a - b)[peaks.length >> 1];
-    const kicks = peaks.map(p => p >= BeatDetector.kickFraction * medianPeak);
-    return new BeatGrid(60 * fr / period, beats, kicks);
+    const strong = [...peaks].sort((a, b) => a - b)[Math.floor(peaks.length * 0.75)];
+    const hits = peaks.map(p => p >= BeatDetector.kickFraction * strong);
+    const kicks = kickPattern(hits);
+    const bpm = 60 * fr / period;
+    const near2 = Math.round(bpm * 2) / 2;
+    const grid = new BeatGrid(Math.abs(bpm - near2) < 0.03 ? near2 : bpm, beats, kicks);
+    grid.hits = hits;
+    return grid;
   }
+}
+
+/** Kick or snare counts as one hit; both at once only a little more. */
+const hitStrength = (low, mid) => { const l = Math.min(8, low), m = Math.min(8, mid); return Math.max(l, m) + 0.25 * Math.min(l, m); };
+const mean = a => { let s = 0; for (let i = 0; i < a.length; i++) s += a[i]; return a.length ? s / a.length : 0; };
+
+/** Best constant-tempo grid, or null if the music doesn't hold one tempo. */
+function straightGrid(o, period, dp) {
+  const n = o.length, span = dp[dp.length - 1] - dp[0], beats = Math.round(span / period);
+  if (beats < 32) return null;
+  const val = x => { const i = Math.round(x); return i > 0 && i < n - 1 ? Math.max(o[i], 0.7 * o[i - 1], 0.7 * o[i + 1]) : 0; };
+  const score = (P, phase) => { let s = 0, c = 0; for (let x = phase; x < n; x += P) { s += val(x); c++; } return s / c; };
+  // Widen in steps: a short stretch fixes the tempo roughly, the whole track exactly.
+  let best = { s: -1, P: period, ph: 0 };
+  const step = 1 / beats;
+  for (let P = period * 0.985; P <= period * 1.015; P += step) {
+    for (let ph = 0; ph < P; ph += 2) { const s = score(P, ph); if (s > best.s) best = { s, P, ph }; }
+  }
+  const { P: P0, ph: ph0 } = best;
+  for (let P = P0 - step; P <= P0 + step; P += step / 8)
+    for (let ph = ph0 - 3; ph <= ph0 + 3; ph += 0.25) { const s = score(P, ph); if (s > best.s) best = { s, P, ph }; }
+  const free = mean(dp.map(val));
+  if (best.s < 0.5 * free || best.s < 3 * mean(o)) return null;
+  const P = best.P, ph = ((best.ph % P) + P) % P, frames = [];
+  for (let x = ph; x < n - 1; x += P) if (x >= dp[0] - 0.5 * P && x <= dp[dp.length - 1] + 0.5 * P) frames.push(x);
+  // Average distance from the grid to the hits: removes the last fraction of a frame.
+  let e = 0, w = 0;
+  for (const x of frames) { let m = Math.round(x); for (let i = m - 3, c = m; i <= c + 3; i++) if (o[i] > (o[m] || 0)) m = i; const v = o[m] || 0; if (v > 1) { e += v * (m - x); w += v; } }
+  const shift = w ? e / w : 0;
+  return { period: P, frames: frames.map(x => x + shift) };
+}
+
+/** Which beats may flash: all beats with a kick, plus the gaps of a broken-beat pattern. */
+function kickPattern(hits) {
+  const n = hits.length, out = hits.slice();
+  for (let i = 0; i < n; i++) {
+    if (hits[i]) continue;
+    let a = i, b = i;
+    while (a >= 0 && !hits[a]) a--;
+    while (b < n && !hits[b]) b++;
+    if (a < 0 || b >= n || b - a - 1 > BeatDetector.patternGap) continue;
+    let c = 0, m = 0;
+    for (let j = Math.max(0, i - 16); j <= Math.min(n - 1, i + 16); j++) { m++; if (hits[j]) c++; }
+    if (c / m < 0.8 && c / m > 0.12) out[i] = true;
+  }
+  return out;
 }
 
 /** Waveform overview: one normalised peak and RMS value per bin. */
@@ -710,4 +876,90 @@ export class TapTempo {
     return 60 / (good.reduce((a, b) => a + b, 0) / good.length);
   }
   reset() { this.taps = []; }
+}
+
+/** Loudness and shape of a whole track, for the visuals: 50 levels a second
+ *  (low band and full mix) and 400 min/max pairs a second for the scope. */
+export class LevelBuilder {
+  static rate = 50;
+  static scopeRate = 400;
+  constructor(sampleRate, totalFrames) {
+    this.sr = sampleRate;
+    const sec = totalFrames / sampleRate;
+    this.low = new Float32Array(Math.ceil(sec * LevelBuilder.rate) + 1);
+    this.full = new Float32Array(this.low.length);
+    this.high = new Float32Array(this.low.length);
+    this.min = new Int8Array(Math.ceil(sec * LevelBuilder.scopeRate) + 1);
+    this.max = new Int8Array(this.min.length);
+    this.k = 1 - Math.exp(-2 * Math.PI * 120 / sampleRate);
+    this.h = 1 - Math.exp(-2 * Math.PI * 2500 / sampleRate);
+    this.a = this.b = this.c = 0; this.frame = 0;
+  }
+  process(x, from, count) {
+    const perLevel = this.sr / LevelBuilder.rate, perScope = this.sr / LevelBuilder.scopeRate;
+    for (let i = from; i < from + count; i++, this.frame++) {
+      const s = x[i];
+      this.a += this.k * (s - this.a); this.b += this.k * (this.a - this.b); this.c += this.h * (s - this.c);
+      const l = Math.floor(this.frame / perLevel), q = Math.floor(this.frame / perScope);
+      this.low[l] += this.b * this.b; this.full[l] += s * s; this.high[l] += (s - this.c) * (s - this.c);
+      const v = Math.max(-127, Math.min(127, Math.round(s * 127)));
+      if (v < this.min[q]) this.min[q] = v;
+      if (v > this.max[q]) this.max[q] = v;
+    }
+  }
+  finish() {
+    const per = this.sr / LevelBuilder.rate;
+    for (const a of [this.low, this.full, this.high]) for (let i = 0; i < a.length; i++) a[i] = Math.sqrt(a[i] / per);
+    return { low: this.low, full: this.full, high: this.high, min: this.min, max: this.max };
+  }
+}
+
+/** Finds beat 1 of the bar (0-3: index of the first downbeat) and splits the track
+ *  into intro / groove / break / build / drop / outro on bar lines. */
+export function findStructure(grid, levels) {
+  const b = grid.beats, n = b.length, R = LevelBuilder.rate;
+  if (n < 32) return { downbeat: 0, sections: [] };
+  const db = (a, t0, t1) => {
+    let s = 0, c = 0;
+    for (let i = Math.max(0, Math.floor(t0 * R)); i < Math.min(a.length, Math.ceil(t1 * R)); i++) { s += a[i] * a[i]; c++; }
+    return Math.max(-60, 10 * Math.log10((c ? s / c : 0) + 1e-7));
+  };
+  const end = i => i + 1 < n ? b[i + 1] : b[n - 1] + (b[n - 1] - b[n - 2]);
+  const F = b.map((t, i) => [db(levels.low, t, end(i)), db(levels.full, t, end(i)), db(levels.high, t, end(i))]);
+  // The music changes on beat 1: new parts, instruments and drops start there.
+  const change = [];
+  for (let i = 4; i + 8 <= n; i++) {   // not the very end: a cut-off tail isn't a new part
+    let d = 0;
+    for (let f = 0; f < 3; f++) {
+      let p = 0, q = 0;
+      for (let j = 0; j < 4; j++) { p += F[i - 4 + j][f]; q += F[i + j][f]; }
+      d += Math.abs(q - p) / 4;
+    }
+    change.push([i, d]);
+  }
+  const peaks = change.filter(([, d], k) => d >= (change[k - 1]?.[1] ?? 0) && d >= (change[k + 1]?.[1] ?? 0));
+  const sum = [0, 1, 2, 3].map(p => {
+    const v = peaks.filter(c => c[0] % 4 === p).map(c => c[1]).sort((x, y) => y - x);
+    return v.slice(0, 12).reduce((s, x) => s + x, 0);
+  });
+  const downbeat = sum.indexOf(Math.max(...sum));
+
+  const bars = [];
+  for (let i = downbeat; i + 4 <= n; i += 4) bars.push({ i, low: F.slice(i, i + 4).reduce((s, x) => s + x[0], 0) / 4 });
+  const top = bars.map(x => x.low).sort((x, y) => y - x)[Math.floor(bars.length * 0.15)];
+  const loud = bars.map(x => x.low > top - 4.5);
+  // A bar or two of fill doesn't end a part.
+  const fill = (v, max) => { for (let i = 0; i < loud.length;) { let j = i; while (j < loud.length && loud[j] === loud[i]) j++; if (loud[i] !== v && j - i <= max && i > 0 && j < loud.length) for (let k = i; k < j; k++) loud[k] = v; i = j; } };
+  fill(true, 2); fill(false, 1);
+  // A song at one level all the way (a ballad) has no drops.
+  const contrast = loud.filter(Boolean).length < 0.8 * loud.length;
+  const sections = [], add = (type, x, y) => { if (y > x) sections.push({ type, start: b[bars[x].i], end: y < bars.length ? b[bars[y].i] : end(n - 1), bars: y - x }); };
+  for (let i = 0; i < loud.length;) {
+    let j = i; while (j < loud.length && loud[j] === loud[i]) j++;
+    if (loud[i]) add(contrast && i >= 4 ? 'drop' : 'groove', i, j);
+    else if (j === loud.length) add('outro', i, j);
+    else { const build = contrast ? Math.min(8, Math.floor((j - i) / 2)) : 0; add(i === 0 ? 'intro' : 'break', i, j - build); add('build', j - build, j); }
+    i = j;
+  }
+  return { downbeat, sections };
 }

@@ -23,6 +23,21 @@ screen recording.*
 > **Warning:** LightBeat flashes a bright light quickly and repeatedly. Flashing lights can trigger
 > seizures in people with photosensitive epilepsy. Don't point the light at people's eyes.
 
+## Visuals
+
+Tap **Visuals** for a full-screen picture that follows the beat. In breaks it opens up or falls apart,
+in a build it tightens, and on the drop it lets go. In File mode the whole track is known beforehand,
+so it also counts down to the drop.
+
+- **Scope:** a 2-bar oscilloscope locked to the bars.
+- **Tunnel:** the panels ahead show how loud the music will be when you get there.
+- **Name:** your name (change it in Settings) in 14,000 particles.
+- **Vinyl:** the groove is the track's waveform, and the needle shows where you are.
+- **Wave:** for several phones side by side. Give each its own number in Settings and use the
+  microphone on all of them; the wave and the flashlight run from phone to phone. No connection needed.
+
+The visuals move shapes and light small areas on the kick; they never flash the whole screen white.
+
 ## Get started
 
 1. Open [claeslanng.shop/lightbeat](https://claeslanng.shop/lightbeat/) on your phone.
@@ -70,15 +85,16 @@ Tested in Safari and Chrome on iPhone. Android is untested.
 - **Brightness** can't be set from a web page; the flashlight always runs at full brightness.
 - Real music in a room is harder than a clean recording: reverb, talking and breakdowns without drums
   lower the confidence, and the light then pauses until the rhythm is clear again.
-- LightBeat doesn't know where the bar starts, so *every 4th beat* counts from the first beat it found.
+- In File mode LightBeat finds beat 1 of the bar, so *every 4th beat* lands on it. With the microphone
+  it counts from the first beat it found, and keeps counting through breaks.
 
 ## How the beat detection works
 
 1. **Onsets:** the audio is split into 21 ms frames every 5 ms. For each frame, the rise in energy
    across the spectrum is summed, with extra weight on the kick drum (30–160 Hz) and the bass.
 2. **Tempo:** every half second, the last 10 seconds of that onset signal are compared with
-   themselves at every possible beat spacing (autocorrelation). Spacings that also line up at 2, 3
-   and 4 beats score higher, which tells 87 BPM from 174 BPM.
+   themselves at every possible beat spacing (autocorrelation). Spacings that also line up at 2 and
+   4 beats, and on the half beat, score higher. That keeps 178 BPM from being heard as 119.
 3. **Smoothing:** the tempo moves gradually. Jumping to half or double tempo needs about 5 seconds of
    consistent evidence; a new track's tempo is taken after about 2 seconds.
 4. **Phase:** every 16 ms, a comb of pulses at the current tempo is slid across the last 4 seconds to
@@ -86,7 +102,8 @@ Tested in Safari and Chrome on iPhone. Android is untested.
 5. **Kicks and breaks:** every predicted beat is checked for a real kick. When the rhythm drops away,
    tempo and phase are held, and the light waits for the kick to come back.
 6. **Files:** the whole file is analyzed first. The tempo comes from many 10-second windows, and the
-   beats are placed with dynamic programming (Ellis 2007), so every flash sits on a kick.
+   beats are placed with dynamic programming (Ellis 2007). If the track holds one tempo, a straight
+   grid replaces them. Beat 1, breaks, builds and drops are found from where the sound changes.
 
 On synthetic test tracks at 90, 120, 128 and 174 BPM it finds the tempo within 0.03 BPM, and the
 predicted beats land within about 1 ms of the real ones.
@@ -104,6 +121,8 @@ app/
   app.css               styles (the Archivo font loads from claeslanng.shop)
   beatcore.js           the beat detection: FFT, onset detector, tempo estimator, beat tracker,
                         whole-file beat grid, flash planner, tap tempo, waveform
+  visuals.js            the five visuals (WebGL and canvas, no libraries)
+  demo.js               a short demo track made in code
   worklet.js            AudioWorklet that passes the audio to the detector in blocks
   analyze.js            Web Worker that analyzes a whole file (beat grid, waveform, breaks)
   manifest.webmanifest  Home Screen app settings, with the icons

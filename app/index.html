@@ -18,7 +18,7 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <link rel="icon" type="image/png" href="icon-192.png">
-<link rel="stylesheet" href="app.css">
+<link rel="stylesheet" href="app.css?v=4">
 <script data-goatcounter="https://claeslanng.goatcounter.com/count" async src="https://gc.zgo.at/count.js"></script>
 </head>
 <body>
@@ -39,6 +39,7 @@
   <section id="fileSection" class="card" hidden>
     <div class="row">
       <label class="button" for="fileInput"><span id="fileBtnText" data-i18n="chooseFile">Choose audio file</span></label>
+      <button id="demoBtn" class="quietBtn" data-i18n="demo">Play demo track</button>
       <input id="fileInput" type="file" accept="audio/*,.mp3,.m4a,.wav,.aif,.aiff" hidden>
     </div>
     <p id="fileName" class="fileName" hidden></p>
@@ -62,6 +63,8 @@
 
   <button id="startBtn" class="start" data-i18n="start">START</button>
 
+  <button id="visBtn" class="wide" data-i18n="visuals">Visuals</button>
+
   <div class="controls">
     <button id="halfBtn">½×</button>
     <button id="doubleBtn">2×</button>
@@ -76,6 +79,16 @@
     <p><span data-i18n="madeBy">LightBeat is made by</span> <a href="https://claeslanng.com">Claes Lanng</a>. <a href="/apps/" data-i18n="moreApps">More apps</a></p>
   </footer>
 </main>
+
+<section id="stage" hidden>
+  <canvas id="vgl"></canvas>
+  <canvas id="vflat"></canvas>
+  <div class="hud top"><span id="vSection"></span><button id="vClose" data-i18n="close">Close</button></div>
+  <div class="hud bottom">
+    <div id="vModes"></div>
+    <div class="vrow"><button id="vPlay">Play</button><button id="vFull" data-i18n="full">Full screen</button></div>
+  </div>
+</section>
 
 <dialog id="settings">
   <form method="dialog">
@@ -108,6 +121,14 @@
     <label class="toggle"><input id="quant" type="checkbox"> <span data-i18n="quantize">Round BPM to whole numbers</span></label>
     <label class="toggle"><input id="screenFlash" type="checkbox"> <span data-i18n="screenFlash">Flash the screen too</span></label>
 
+    <label for="nameInput" data-i18n="yourName">Name in the visuals</label>
+    <input id="nameInput" type="text" maxlength="24" autocomplete="off" autocapitalize="characters">
+    <label><span data-i18n="phones">Phones in the wave</span> <output id="phonesOut"></output></label>
+    <input id="phones" type="range" min="1" max="8" step="1">
+    <label><span data-i18n="phoneNo">This phone is number</span> <output id="phoneOut"></output></label>
+    <input id="phone" type="range" min="1" max="8" step="1">
+    <p class="hint" data-i18n="waveHint">Place the phones side by side.</p>
+
     <p class="hint" data-i18n="aboutWeb">This is the web version of LightBeat. The flashlight is tested in Safari and Chrome on iPhone; Android is untested.</p>
     <button class="primary" value="close" data-i18n="done">Done</button>
   </form>
@@ -121,6 +142,6 @@
   </form>
 </dialog>
 
-<script type="module" src="app.js?v=3"></script>
+<script type="module" src="app.js?v=4"></script>
 </body>
 </html>

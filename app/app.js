@@ -1,4 +1,9 @@
-import { BeatDetector, BeatGrid, FlashPlanner, Profiles, TapTempo, halfBeat } from './beatcore.js';
+import { BeatDetector, BeatGrid, FlashPlanner, LevelBuilder, Profiles, TapTempo, halfBeat } from './beatcore.js';
+import { Visuals, MODES } from './visuals.js';
+import { makeDemo } from './demo.js';
+
+// The try-out page on claude.ai can't use the camera or the microphone.
+const PREVIEW = !!window.LIGHTBEAT_PREVIEW;
 
 // ---------- Texts (Danish or English, from the phone's language) ----------
 const T = {
@@ -29,6 +34,12 @@ const T = {
     noCamera: "No access to the camera, so the flashlight can't be used. Only the screen flashes.",
     chooseFirst: 'Choose an audio file first.', badFile: "Couldn't open the file.",
     noGrid: "Couldn't find a beat grid – using live analysis instead.",
+    visuals: 'Visuals', close: 'Close', demo: 'Play demo track', demoName: 'LightBeat demo', full: 'Full screen',
+    vscope: 'Scope', vtunnel: 'Tunnel', vname: 'Name', vvinyl: 'Vinyl', vwave: 'Wave',
+    sintro: 'Intro', sgroove: 'Groove', sbreak: 'Break', sbuild: 'Build', sdrop: 'Drop', soutro: 'Outro', dropIn: 'Drop in',
+    yourName: 'Name in the visuals', phones: 'Phones in the wave', phoneNo: 'This phone is number',
+    waveHint: 'Place the phones side by side, give each its own number, and use Microphone on all of them. The wave and the flashlight then run from phone to phone. They follow the same music, so they need no connection.',
+    pauseV: 'Pause', playV: 'Play',
   },
   da: {
     mic: 'Mikrofon', file: 'Fil', chooseFile: 'Vælg lydfil', changeFile: 'Skift fil',
@@ -57,6 +68,12 @@ const T = {
     noCamera: 'Ingen adgang til kameraet, så lygten kan ikke bruges. Kun skærmen blinker.',
     chooseFirst: 'Vælg en lydfil først.', badFile: 'Kunne ikke åbne filen.',
     noGrid: 'Kunne ikke finde et beat-grid – bruger live-analyse i stedet.',
+    visuals: 'Visuals', close: 'Luk', demo: 'Afspil demo-nummer', demoName: 'LightBeat demo', full: 'Fuld skærm',
+    vscope: 'Scope', vtunnel: 'Tunnel', vname: 'Navn', vvinyl: 'Vinyl', vwave: 'Bølge',
+    sintro: 'Intro', sgroove: 'Groove', sbreak: 'Break', sbuild: 'Build', sdrop: 'Drop', soutro: 'Outro', dropIn: 'Drop om',
+    yourName: 'Navn i visuals', phones: 'Telefoner i bølgen', phoneNo: 'Denne telefon er nummer',
+    waveHint: 'Læg telefonerne ved siden af hinanden, giv hver sit nummer, og brug Mikrofon på dem alle. Så løber bølgen og lommelygten fra telefon til telefon. De følger den samme musik og behøver ingen forbindelse.',
+    pauseV: 'Pause', playV: 'Afspil',
   },
 };
 const lang = (navigator.language || 'en').toLowerCase().startsWith('da') ? 'da' : 'en';
@@ -68,16 +85,24 @@ document.querySelectorAll('[data-i18n-label]').forEach(el => el.setAttribute('ar
 const $ = id => document.getElementById(id);
 
 // ---------- Settings ----------
-const defaults = { profile: 'standard', divisor: 1, sensitivity: 0.5, flashMs: 80, offsetMs: 0, quantize: true, screenFlash: false, source: 'mic' };
-const settings = { ...defaults, ...JSON.parse(localStorage.getItem('lightbeat.settings') || '{}') };
-const save = () => localStorage.setItem('lightbeat.settings', JSON.stringify(settings));
+const defaults = { profile: 'standard', divisor: 1, sensitivity: 0.5, flashMs: 80, offsetMs: 0, quantize: true, screenFlash: false, source: 'mic', visual: 'scope', name: 'CLAES LANNG', phones: 1, phone: 1 };
+const store = {
+  get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } },
+  set(k, v) { try { localStorage.setItem(k, v); } catch (e) { /* private mode */ } },
+};
+let saved = {};
+try { saved = JSON.parse(store.get('lightbeat.settings') || '{}'); } catch (e) { /* start fresh */ }
+const settings = { ...defaults, ...saved };
+if (PREVIEW) settings.source = 'file';
+if (!MODES.includes(settings.visual)) settings.visual = 'scope';
+const save = () => store.set('lightbeat.settings', JSON.stringify(settings));
 // Torch switching latency (web, measured on iPhone: the light follows a click
 // scheduled at the same moment), plus the mic path's extra delay. Fine-tuned by the offset slider.
 const TORCH_LEAD_MS = 20;
 
 // ---------- State ----------
 let ctx = null, tapNode = null, sink = null;
-let running = false;
+let running = false, starting = false;
 let camStream = null, micStream = null, torchTrack = null, torchBusy = false, torchOn = false;
 let detector = null, streamStartFrame = null;
 const planner = new FlashPlanner();
@@ -86,6 +111,7 @@ let wakeLock = null;
 const timers = new Set();
 
 // File state
+let fileSections = [], fileLevels = null;
 let fileBuffer = null, fileGrid = null, fileBreaks = [], waveform = null, fileName = null;
 let fileSource = null, fileStartCtx = 0, fileStartOffset = 0, filePos = 0, tempoFactor = 1;
 let analysisWorker = null;
@@ -125,11 +151,13 @@ async function ensureAudio() {
   if (!ctx) {
     ctx = new (window.AudioContext || window.webkitAudioContext)({ latencyHint: 'interactive' });
     ctx.resume();   // inside the tap, before any await (iOS needs a user gesture)
-    await ctx.audioWorklet.addModule('worklet.js');
-    tapNode = new AudioWorkletNode(ctx, 'lightbeat-tap', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1] });
-    sink = ctx.createGain(); sink.gain.value = 0;
-    tapNode.connect(sink).connect(ctx.destination);
-    tapNode.port.onmessage = e => onBlock(e.data);
+    try {
+      await ctx.audioWorklet.addModule('worklet.js');
+      tapNode = new AudioWorkletNode(ctx, 'lightbeat-tap', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1] });
+      sink = ctx.createGain(); sink.gain.value = 0;
+      tapNode.connect(sink).connect(ctx.destination);
+      tapNode.port.onmessage = e => onBlock(e.data);
+    } catch (e) { tapNode = null; }   // files still play from their beat grid
   }
   if (ctx.state !== 'running') await ctx.resume();
 }
@@ -146,6 +174,7 @@ function onBlock({ frame, data }) {
   if (!running || !detector) return;
   if (streamStartFrame == null) streamStartFrame = frame;
   detector.process(data, 0, data.length);
+  live.push(data, (frame - streamStartFrame) / ctx.sampleRate);
 }
 
 // Context time <-> performance.now() (ms). getOutputTimestamp says when a
@@ -168,6 +197,7 @@ const perfToStream = p => perfToCtx(p + micRoundTrip()) - streamStartFrame / ctx
 
 // ---------- Torch ----------
 async function openCamera() {
+  if (PREVIEW) return false;
   if (camStream) return true;
   const tries = [{ facingMode: { exact: 'environment' } }, { facingMode: 'environment' }];
   for (const video of tries) {
@@ -197,7 +227,8 @@ function closeCamera() {
 }
 let torchWanted = false;
 async function setTorch(on) {
-  $('flash').classList.toggle('on', on && (settings.screenFlash || !torchTrack));
+  // The visuals follow the kick themselves: no white flash on top of them.
+  $('flash').classList.toggle('on', on && !visOpen && (settings.screenFlash || !torchTrack));
   torchWanted = on;
   if (!torchTrack || torchBusy) return;   // a busy call re-checks torchWanted when it finishes
   torchBusy = true;
@@ -240,7 +271,8 @@ function nextBeat(query) {
     const g = fileGrid.kickBeat(ft, tempoFactor);
     if (!g) return null;
     const toPerf = ftime => ctxToPerf(fileStartCtx + ftime - fileStartOffset) / 1000;
-    b = { time: toPerf(g.time), period: g.period, index: g.index };
+    // Count from beat 1 of the bar, so "every 4th" lands on the 1.
+    b = { time: toPerf(g.time), period: g.period, index: g.index - Math.round((fileGrid.downbeat || 0) * tempoFactor) };
   } else if (detector && streamStartFrame != null) {
     const st = detector.state;
     if (!st.isActive || !(st.periodSeconds > 0)) return null;
@@ -248,7 +280,8 @@ function nextBeat(query) {
     let tb = streamToPerf(st.nextBeatTime) / 1000;
     const k = Math.ceil((query - tb) / P);
     if (k > 0) tb += k * P;
-    b = { time: tb, period: P, index: null };
+    // The detector numbers silent beats too, so the pattern survives a break.
+    b = { time: tb, period: P, index: st.beatIndex + Math.max(0, k) };
   }
   if (!b) return null;
   return s.subdivision === 2 ? halfBeat(b, query) : b;
@@ -258,7 +291,10 @@ function scheduler() {
   if (!running) return;
   const now = performance.now() / 1000, s = flashSettings();
   const q = planner.queryTime(now, s);
-  const b = nextBeat(q);
+  // In a wave of phones, each one is a little later than the one before.
+  const late = waveDelay();
+  const b = nextBeat(q - late);
+  if (b) b.time += late;
   if (b && b.time - s.leadTime - now < 0.06) {
     const plan = planner.plan(b.time, b.period, b.index, s);
     if (plan) {
@@ -272,7 +308,9 @@ function scheduler() {
   setTimeout(scheduler, 5);
 }
 
+let lastPulse = -1e9;
 function pulse() {
+  lastPulse = performance.now();
   const p = $('pulse');
   p.classList.add('hit');
   requestAnimationFrame(() => requestAnimationFrame(() => p.classList.remove('hit')));
@@ -280,6 +318,11 @@ function pulse() {
 
 // ---------- Start / stop ----------
 async function start() {
+  if (running || starting) return;   // a second tap while the phone asks for permission
+  starting = true;
+  try { await begin(); } finally { starting = false; updateUI(); }
+}
+async function begin() {
   if (settings.source === 'file' && !fileBuffer) { showMessage(t('chooseFirst')); return; }
   hideMessage();
   if (settings.source === 'file') startMediaPlayback();   // inside the tap, before any await
@@ -291,11 +334,14 @@ async function start() {
       micStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
     } catch (e) { showMessage(t('noMic')); return; }
     const src = ctx.createMediaStreamSource(micStream);
+    if (!tapNode) { micStream.getTracks().forEach(tr => tr.stop()); micStream = null; showMessage(t('noMic')); return; }
     src.connect(tapNode);
     micStream._src = src;
   }
   await openCamera();
+  if (document.hidden) { stop(); return; }
   running = true;
+  live.reset();
   if (settings.source === 'file') playFile(filePos);
   requestWake();
   setTimeout(scheduler, 5);
@@ -318,7 +364,7 @@ function playFile(from) {
   const src = ctx.createBufferSource();
   src.buffer = fileBuffer;
   src.connect(ctx.destination);
-  src.connect(tapNode);
+  if (tapNode) src.connect(tapNode);
   fileStartCtx = ctx.currentTime + 0.05;
   fileStartOffset = Math.max(0, Math.min(from, fileBuffer.duration - 0.5));
   src.start(fileStartCtx, fileStartOffset);
@@ -350,16 +396,18 @@ async function loadFile(file) {
   if (running) stop();
   try {
     await ensureAudio();
-    const bytes = await file.arrayBuffer();
-    fileBuffer = await ctx.decodeAudioData(bytes);
+    if (file.demo) { await new Promise(r => setTimeout(r, 30)); fileBuffer = makeDemo(ctx); }
+    else fileBuffer = await ctx.decodeAudioData(await file.arrayBuffer());
   } catch (e) { showMessage(t('badFile')); return; }
   fileName = file.name.replace(/\.[^.]+$/, '');
+  fileSections = []; fileLevels = null; vis.setTitle(fileName.replace(/_+/g, ' ')); vis.setTrack(null);
   fileGrid = null; fileBreaks = []; waveform = null; filePos = 0; tempoFactor = 1;
   $('fileName').textContent = fileName; $('fileName').hidden = false;
   $('fileBtnText').textContent = t('changeFile');
   $('waveWrap').hidden = false;
-  analyze();
+  const ready = analyze();
   updateUI(); drawWave();
+  return ready;
 }
 
 function analyze() {
@@ -369,6 +417,7 @@ function analyze() {
   analysisWorker?.terminate();
   analysisWorker = new Worker('analyze.js', { type: 'module' });
   $('progress').hidden = false;
+  let ok; const ready = new Promise(r => { ok = r; });
   analysisWorker.onmessage = e => {
     const m = e.data;
     if (m.progress != null) $('progress').firstElementChild.style.width = (m.progress * 100) + '%';
@@ -377,12 +426,17 @@ function analyze() {
       waveform = m.waveform;
       fileBreaks = m.breaks;
       fileGrid = m.grid ? new BeatGrid(m.grid.bpm, m.grid.beats, m.grid.kicks) : null;
+      if (fileGrid) fileGrid.downbeat = m.grid.downbeat;
+      fileSections = m.sections || [];
+      fileLevels = m.levels && normalize(m.levels);
+      vis.setTrack(waveform.rms);
       if (!fileGrid) showMessage(t('noGrid'));
       analysisWorker.terminate(); analysisWorker = null;
-      updateUI(); drawWave();
+      updateUI(); drawWave(); ok();
     }
   };
   analysisWorker.postMessage({ samples: mono, sampleRate: fileBuffer.sampleRate }, [mono.buffer]);
+  return ready;
 }
 
 // ---------- Waveform ----------
@@ -397,6 +451,8 @@ function drawWave() {
   g.setTransform(dpr, 0, 0, dpr, 0, 0);
   g.clearRect(0, 0, w, h);
   const dur = fileBuffer.duration, pos = dragPos ?? currentFileTime(), px = pos / dur * w, mid = h / 2;
+  g.fillStyle = 'rgba(34,211,238,0.16)';
+  for (const x of fileSections) if (x.type === 'drop') g.fillRect(x.start / dur * w, 0, (x.end - x.start) / dur * w, h);
   g.fillStyle = 'rgba(251,146,60,0.22)';
   for (const [a, b] of fileBreaks) g.fillRect(a / dur * w, 0, Math.max(1, (b - a) / dur * w), h);
   if (waveform) {
@@ -447,6 +503,8 @@ function updateUI() {
   $('fileSection').hidden = settings.source !== 'file';
   $('note').hidden = settings.source !== 'mic';
   $('srcMic').disabled = $('srcFile').disabled = running;
+  $('startBtn').disabled = starting;
+  $('vPlay').textContent = running ? t('pauseV') : t('playV');
   const sb = $('startBtn');
   sb.textContent = running ? t('stop') : t('start');
   sb.classList.toggle('stop', running);
@@ -557,6 +615,169 @@ $('screenFlash').onchange = () => { settings.screenFlash = $('screenFlash').chec
 profileText();
 $('settingsBtn').onclick = () => $('settings').showModal();
 
+// ---------- Visuals ----------
+const vis = new Visuals($('vgl'), $('vflat'));
+document.fonts?.load?.('800 40px Archivo').then(() => vis.setName(settings.name)).catch(() => {});
+vis.name = settings.name;
+
+function normalize(l) {
+  const n = l.full.length, pick = a => { const s = Float32Array.from(a).sort(); return s[Math.floor(n * 0.97)] || 1e-6; };
+  const f = pick(l.full), w = pick(l.low);
+  l.full = l.full.map(v => Math.min(1, v / f)); l.low = l.low.map(v => Math.min(1, v / w));
+  let m = 1; for (let i = 0; i < l.max.length; i++) m = Math.max(m, l.max[i], -l.min[i]);
+  l.gain = 1 / m;
+  return l;
+}
+
+/** The last 12 seconds from the microphone, in the same form as a file's levels. */
+const live = {
+  R: 400, n: 4800, min: new Float32Array(4800), max: new Float32Array(4800), end: 0, peak: 0.05,
+  reset() { this.min.fill(0); this.max.fill(0); this.end = 0; this.peak = 0.05; },
+  push(x, t0) {
+    const per = ctx.sampleRate / this.R;
+    for (let i = 0; i < x.length; i++) {
+      const q = Math.floor(t0 * this.R + i / per);
+      if (q > this.end) { for (let j = Math.max(this.end + 1, q - this.n); j <= q; j++) this.min[j % this.n] = this.max[j % this.n] = 0; this.end = q; }
+      const j = q % this.n;
+      if (x[i] < this.min[j]) this.min[j] = x[i];
+      if (x[i] > this.max[j]) this.max[j] = x[i];
+    }
+    let m = 0; for (let i = 0; i < x.length; i++) m = Math.max(m, Math.abs(x[i]));
+    this.peak = Math.max(0.01, m, this.peak * 0.997);
+  },
+  at(t, dt) {
+    const a = Math.floor(t * this.R), b = Math.max(a, Math.floor((t + dt) * this.R));
+    if (a < 0 || b > this.end || a <= this.end - this.n + 2) return null;
+    let lo = 0, hi = 0;
+    for (let i = a; i <= b; i++) { lo = Math.min(lo, this.min[i % this.n]); hi = Math.max(hi, this.max[i % this.n]); }
+    return [lo / this.peak, hi / this.peak];
+  },
+};
+
+// How the wave spreads over the phones: one pass takes two beats, as in visuals.js.
+function waveDelay() {
+  if (settings.phones < 2) return 0;
+  const P = usingGrid() ? 60 / (fileGrid.bpm * tempoFactor) : detector?.state.periodSeconds || 0;
+  return P * 2 / 1.45 * (settings.phone - 1) / settings.phones;
+}
+
+const smooth = { open: 0, level: 0, low: 0, since: 0, liveDrop: 0, wasOpen: false, idle: 0 };
+let vLast = 0;
+function signal(now) {
+  const dt = Math.min(0.1, (now - vLast) / 1000); vLast = now;
+  const S = { beat: 0, kick: 0, level: 0, low: 0, open: 0, build: 0, drop: 0, pos: 0, ahead: () => 0, scope: () => null, section: '', dropIn: null };
+  let on = false, level = 0, low = 0;
+  if (usingGrid() && fileLevels) {
+    // The moment that is sounding right now, after the phone's audio delay.
+    const ft = fileSource ? Math.max(0, fileStartOffset + perfToCtx(now) - fileStartCtx) : filePos;
+    const b = fileGrid.beats, i = Math.max(0, Math.min(b.length - 2, fileGrid.firstBeatIndex(ft + 1e-6) - 1));
+    const P = 60 / fileGrid.bpm, L = fileLevels, R = LevelBuilder.rate, Q = LevelBuilder.scopeRate;
+    const raw = i + (ft - b[i]) / (b[i + 1] - b[i]);
+    S.beat = raw - fileGrid.downbeat;
+    const timeAt = bt => { const k = bt + fileGrid.downbeat, j = Math.max(0, Math.min(b.length - 2, Math.floor(k))); return b[j] + (k - j) * (b[j + 1] - b[j]); };
+    on = !!fileSource && fileGrid.kicks[Math.max(0, Math.round(raw - 0.3))] === true;
+    level = L.full[Math.floor(ft * R)] || 0; low = L.low[Math.floor(ft * R)] || 0;
+    S.pos = ft / fileBuffer.duration;
+    S.ahead = k => { const x = Math.floor((ft + k / 8 * P) * R); return Math.max(L.full[x] || 0, L.full[x + 1] || 0); };
+    S.scope = (bt, w) => {
+      const x = timeAt(bt); if (x < 0 || x > ft) return null;
+      const p = Math.floor(x * Q), q = Math.max(p, Math.min(Math.floor((x + w * P) * Q), Math.floor(ft * Q)));
+      let lo = 0, hi = 0; for (let j = p; j <= q; j++) { if (L.min[j] < lo) lo = L.min[j]; if (L.max[j] > hi) hi = L.max[j]; }
+      return [lo * L.gain, hi * L.gain];
+    };
+    const si = fileSections.findIndex(x => ft >= x.start - 0.02 && ft < x.end - 0.02), sec = fileSections[si];
+    if (sec) {
+      S.section = sec.type;
+      if (sec.type === 'build') { S.build = Math.pow((ft - sec.start) / (sec.end - sec.start), 1.3); S.dropIn = Math.max(1, Math.ceil((sec.end - ft) / P - 0.02)); }
+      if (sec.type === 'drop') S.drop = Math.max(0, 1 - (ft - sec.start) / (8 * P));
+      if (sec.type === 'break' || sec.type === 'build') on = on && low > 0.35;
+    }
+  } else if (running && detector && streamStartFrame != null) {
+    const st = detector.state, x = perfToStream(now), P = st.periodSeconds || 0.5;
+    S.beat = st.beatIndex + (x - st.nextBeatTime) / P;
+    on = st.isActive;
+    const v = live.at(live.end / live.R - 0.03, 0.03);
+    level = low = v ? Math.max(-v[0], v[1]) : 0;
+    S.pos = 0.15 + 0.7 * ((S.beat / 512) % 1 + 1) % 1;
+    S.ahead = k => { const q = live.at(live.end / live.R - 0.03 - k / 8 * P, 0.02); return q ? Math.max(-q[0], q[1]) : 0; };
+    S.scope = (bt, w) => live.at(x + (bt - S.beat) * P, w * P);
+    // Live there's no looking ahead: a kick that returns after 16 beats is a drop.
+    if (on && !smooth.wasOpen && smooth.since > 16 * P) smooth.liveDrop = S.beat;
+    if (!on) smooth.since += dt; else smooth.since = 0;
+    smooth.wasOpen = on;
+    S.section = !st.bpm ? '' : on ? (S.beat - smooth.liveDrop < 32 && smooth.liveDrop ? 'drop' : 'groove') : 'break';
+    if (smooth.liveDrop && on) S.drop = Math.max(0, 1 - Math.max(0, S.beat - smooth.liveDrop) / 8);
+  } else {
+    smooth.idle += dt * 0.5; S.beat = smooth.idle;
+  }
+  // The light comes at once on a kick and leaves softly.
+  smooth.open += ((on ? 1 : 0) - smooth.open) * (1 - Math.exp(-dt * (on ? 18 : 3)));
+  smooth.level += (level - smooth.level) * (1 - Math.exp(-dt * (level > smooth.level ? 30 : 6)));
+  smooth.low += (low - smooth.low) * (1 - Math.exp(-dt * (low > smooth.low ? 40 : 9)));
+  S.open = smooth.open; S.level = smooth.level; S.low = smooth.low;
+  const f = S.beat - Math.floor(S.beat);
+  S.kick = on ? Math.exp(-f * 4.2) : 0;
+  return S;
+}
+
+let visOpen = false, hudTimer = 0;
+function visLoop(now) {
+  if (!visOpen) return;
+  const S = signal(now);
+  vis.me = settings.phone - 1; vis.count = settings.phones;
+  vis.draw(S, now);
+  const label = S.dropIn != null && S.dropIn <= 32 ? `${t('dropIn')} ${S.dropIn}` : S.section ? t('s' + S.section) : '';
+  if ($('vSection').textContent !== label) $('vSection').textContent = label;
+  requestAnimationFrame(visLoop);
+}
+function showHud() {
+  $('stage').classList.remove('quiet');
+  clearTimeout(hudTimer);
+  hudTimer = setTimeout(() => { if (running) $('stage').classList.add('quiet'); }, 3500);
+}
+function setVisual(m) {
+  settings.visual = vis.mode = m; save();
+  $('vModes').querySelectorAll('button').forEach(b => { b.classList.toggle('on', b.dataset.m === m); b.setAttribute('aria-pressed', b.dataset.m === m); });
+}
+function openVisuals() {
+  visOpen = true; $('stage').hidden = false; document.body.classList.add('staged');
+  setVisual(settings.visual); showHud(); vLast = performance.now();
+  requestAnimationFrame(visLoop); $('vClose').focus({ preventScroll: true });
+}
+function closeVisuals() {
+  visOpen = false; $('stage').hidden = true; document.body.classList.remove('staged');
+  if (document.fullscreenElement) document.exitFullscreen?.();
+  $('visBtn').focus({ preventScroll: true }); drawWave();
+}
+$('vModes').innerHTML = MODES.map(m => `<button data-m="${m}">${t('v' + m)}</button>`).join('');
+$('vModes').onclick = e => { const b = e.target.closest('button'); if (b) { setVisual(b.dataset.m); showHud(); } };
+$('visBtn').onclick = openVisuals;
+$('vClose').onclick = closeVisuals;
+$('vPlay').onclick = () => { if (running) stop(); else start().then(showHud); };
+$('stage').addEventListener('pointerdown', showHud);
+$('stage').addEventListener('focusin', showHud);
+$('vFull').hidden = !document.documentElement.requestFullscreen;
+$('vFull').onclick = () => { const p = document.fullscreenElement ? document.exitFullscreen() : $('stage').requestFullscreen(); p?.catch?.(() => { $('vFull').hidden = true; }); };
+addEventListener('keydown', e => {
+  if (!visOpen) return;
+  if (e.key === 'Escape') closeVisuals();
+  if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') { setVisual(MODES[(MODES.indexOf(settings.visual) + (e.key === 'ArrowRight' ? 1 : MODES.length - 1)) % MODES.length]); showHud(); }
+});
+$('demoBtn').onclick = async () => {
+  settings.source = 'file'; save(); updateUI();
+  if (settings.source === 'file') startMediaPlayback();
+  await loadFile({ name: t('demoName'), demo: true });
+  await start(); openVisuals();
+};
+$('nameInput').value = settings.name;
+$('nameInput').oninput = () => { settings.name = $('nameInput').value.trim().toUpperCase().slice(0, 24) || 'LIGHTBEAT'; save(); vis.setName(settings.name); };
+bindRange('phones', 'phones', 'phonesOut', v => String(v));
+bindRange('phone', 'phone', 'phoneOut', v => String(v));
+$('phones').addEventListener('input', () => { $('phone').max = settings.phones; if (settings.phone > settings.phones) { settings.phone = settings.phones; $('phone').value = settings.phone; $('phoneOut').textContent = settings.phone; save(); } });
+$('phone').max = settings.phones; $('phone').value = settings.phone;
+if (PREVIEW) { $('srcMic').parentElement.hidden = true; document.body.classList.add('preview'); }
+window.lightbeat = { settings, signal, vis, seekFile, loadFile, start, stop, openVisuals, setVisual, get grid() { return fileGrid; }, get sections() { return fileSections; } };
+
 // Screen wake lock
 async function requestWake() { try { wakeLock = await navigator.wakeLock?.request('screen'); } catch (e) {} }
 function releaseWake() { try { wakeLock?.release(); } catch (e) {} wakeLock = null; }
@@ -569,9 +790,9 @@ window.addEventListener('pagehide', () => { if (running) stop(); });
 window.addEventListener('resize', drawWave);
 
 // First run: flashing-lights warning.
-if (!localStorage.getItem('lightbeat.warned')) {
+if (!store.get('lightbeat.warned')) {
   $('warning').showModal();
-  $('warning').addEventListener('close', () => localStorage.setItem('lightbeat.warned', '1'), { once: true });
+  $('warning').addEventListener('close', () => store.set('lightbeat.warned', '1'), { once: true });
 }
 
 updateUI();

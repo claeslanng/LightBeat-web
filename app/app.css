@@ -59,3 +59,23 @@ dialog .primary { width: 100%; margin-top: 14px; }
 #flash { position: fixed; inset: 0; background: white; opacity: 0; pointer-events: none; z-index: 10; }
 #flash.on { opacity: .9; }
 @media (prefers-reduced-motion: reduce) { .pulse, .ring { transition: none; } }
+
+[hidden] { display: none !important; }
+.wide { display: block; width: 100%; padding: 14px; margin: 0 0 12px; border-radius: 14px; }
+.quietBtn { background: transparent; color: var(--accent); padding: 11px 6px; }
+dialog input[type=text] { width: 100%; font: inherit; color: var(--text); background: #222730; border: 1px solid var(--line); border-radius: 10px; padding: 11px 12px; }
+button:focus-visible, .button:focus-visible, input:focus-visible, canvas:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+/* Visuals: the picture fills the screen, the controls fade while music plays */
+body.staged { overflow: hidden; }
+#stage { position: fixed; inset: 0; z-index: 5; background: #161719; touch-action: manipulation; }
+#stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+.hud { position: absolute; left: 0; right: 0; padding: 12px 14px; display: flex; gap: 10px; transition: opacity .4s; }
+.hud.top { top: 0; padding-top: max(12px, env(safe-area-inset-top)); justify-content: space-between; align-items: center; }
+.hud.bottom { bottom: 0; padding-bottom: max(16px, env(safe-area-inset-bottom)); flex-direction: column; align-items: center; }
+.hud button { min-height: 44px; background: rgba(34,39,48,.86); }
+.hud button.on { background: #f08a24; color: #1b1205; }
+#vSection { font-weight: 800; font-size: 20px; color: #f08a24; font-variant-numeric: tabular-nums; }
+#vModes { display: flex; gap: 6px; width: 100%; max-width: 520px; }
+#vModes button { flex: 1 1 0; min-width: 0; padding: 10px 2px; font-size: 15px; }
+.vrow { display: flex; gap: 8px; }
+#stage.quiet .hud.bottom, #stage.quiet #vClose { opacity: 0; }
